@@ -360,11 +360,7 @@ export function createProtectedListingFlow(
     multisigTaprootInternalPubKey,
     committedOutput,
     marketFeeRateBps,
-    marketFeeAddress,
     marketFeeBasisSats = committedOutput.value,
-    prefundingReclaimAddress,
-    saleAdditionalInputs = [],
-    saleAdditionalOutputs = [],
     signers,
   } = params;
 
@@ -376,12 +372,6 @@ export function createProtectedListingFlow(
     throw new MempoolProtectionError(
       "INVALID_MARKET_FEE_BPS",
       `marketFeeRateBps must be an integer in [0, 10000]; got ${marketFeeRateBps}`,
-    );
-  }
-  if (marketFeeRateBps > 0 && !marketFeeAddress) {
-    throw new MempoolProtectionError(
-      "MISSING_REQUIRED_ADDRESS",
-      "marketFeeAddress is required when marketFeeRateBps is greater than zero.",
     );
   }
   if (
@@ -399,6 +389,10 @@ export function createProtectedListingFlow(
   assertNonNegativeInteger(committedOutput.value, "committedOutput.value");
   assertNonNegativeInteger(marketFeeBasisSats, "marketFeeBasisSats");
 
+  const lockingInputTypes: SupportedLockingInputType[] = [
+    detectSupportedLockingInputType(inscriptionInput, "inscriptionInput"),
+  ];
+
   const requiresGasFundingInput =
     inscriptionInput.value < MIN_SELF_FUNDED_LOCKING_INPUT_SATS;
   if (requiresGasFundingInput && !gasFundingInput) {
@@ -409,29 +403,19 @@ export function createProtectedListingFlow(
   }
   if (gasFundingInput) {
     assertNonNegativeInteger(gasFundingInput.value, "gasFundingInput.value");
-    const lockingInputTypes = [
-      detectSupportedLockingInputType(inscriptionInput, "inscriptionInput"),
+    lockingInputTypes.push(
       detectSupportedLockingInputType(gasFundingInput, "gasFundingInput"),
-    ];
-    const lockingTxVbytes = estimateLockingTxVbytes(lockingInputTypes);
-    const minimumGasFundingSats = Math.ceil(
-      lockingTxVbytes * minRelayFeeRateSatPerVb,
     );
-
-    if (gasFundingInput.value < minimumGasFundingSats) {
-      throw new MempoolProtectionError(
-        "INSUFFICIENT_UTXO_VALUE",
-        `gasFundingInput requires at least ${minimumGasFundingSats} sats (Math.ceil(${lockingTxVbytes} * ${minRelayFeeRateSatPerVb})).`,
-      );
-    }
-  }
-  for (const input of saleAdditionalInputs) {
-    assertNonNegativeInteger(input.value, "saleAdditionalInputs[].value");
-  }
-  for (const output of saleAdditionalOutputs) {
-    assertNonNegativeInteger(output.value, "saleAdditionalOutputs[].value");
   }
 
+  const lockingTxVbytes = estimateLockingTxVbytes(lockingInputTypes);
+  const lockingTxFeeSats = Math.ceil(lockingTxVbytes * minRelayFeeRateSatPerVb);
+  if (gasFundingInput && gasFundingInput.value < lockingTxFeeSats) {
+    throw new MempoolProtectionError(
+      "INSUFFICIENT_UTXO_VALUE",
+      `gasFundingInput requires at least ${lockingTxFeeSats} sats (Math.ceil(${lockingTxVbytes} * ${minRelayFeeRateSatPerVb})).`,
+    );
+  }
   const defaultTaprootInternalPubKey =
     resolveTaprootInternalKeyFromInput(inscriptionInput, "inscriptionInput") ??
     (gasFundingInput
@@ -454,7 +438,7 @@ export function createProtectedListingFlow(
   const lockedValueSats =
     inscriptionInput.value +
     (gasFundingInput?.value ?? 0) -
-    DEFAULT_LOCKING_TX_FEE_SATS;
+    lockingTxFeeSats;
   if (lockedValueSats < TAPROOT_DUST_LIMIT_SATS) {
     throw new MempoolProtectionError(
       "INSUFFICIENT_UTXO_VALUE",
@@ -490,31 +474,11 @@ export function createProtectedListingFlow(
     },
     RBF_SEQUENCE,
   );
-  for (const input of saleAdditionalInputs) {
-    addSpendableInput(salePsbt, input);
-  }
 
   salePsbt.addOutput(committedOutput);
-  for (const output of saleAdditionalOutputs) {
-    salePsbt.addOutput(output);
-  }
 
   const marketFeeSats = Math.floor((marketFeeBasisSats * marketFeeRateBps) / 10000);
-  if (marketFeeSats > 0) {
-    salePsbt.addOutput({
-      address: marketFeeAddress as string,
-      value: marketFeeSats,
-    });
-  }
-
-  const prefundingValueSats = Math.max(0, lockedValueSats - inscriptionInput.value);
-  const prefundingReclaimSats = prefundingReclaimAddress ? prefundingValueSats : 0;
-  if (prefundingReclaimSats > 0) {
-    salePsbt.addOutput({
-      address: prefundingReclaimAddress as string,
-      value: prefundingReclaimSats,
-    });
-  }
+  const prefundingReclaimSats = Math.max(0, lockedValueSats - inscriptionInput.value);
 
   if (signers) {
     const sellerTapScriptSig = buildTaprootScriptSignature(

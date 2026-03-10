@@ -424,7 +424,7 @@ describe("createProtectedListingFlow", () => {
       });
 
       expect(flow.lockingPsbt.txInputs).toHaveLength(2);
-      expect(flow.lockedValueSats).toBe(342 + minimumGasFundingSats - 13);
+      expect(flow.lockedValueSats).toBe(342);
     },
   );
 
@@ -506,48 +506,23 @@ describe("createProtectedListingFlow", () => {
     });
 
     expect(flow.lockingPsbt.txInputs).toHaveLength(2);
-    expect(flow.lockedValueSats).toBe(342 + expectedMinGasFundingSats - 13);
+    expect(flow.lockedValueSats).toBe(342);
   });
 
-  it("supports optional sale extras and optional in-function signing", () => {
+  it("builds a fixed 1-in-1-out sale template and supports in-function signing", () => {
     const network = bitcoin.networks.testnet;
     const seller = ECPair.fromPrivateKey(Buffer.alloc(32, 1));
     const marketplace = ECPair.fromPrivateKey(Buffer.alloc(32, 2));
-    const buyer = ECPair.fromPrivateKey(Buffer.alloc(32, 3));
 
     const sellerFunding = bitcoin.payments.p2wpkh({
       pubkey: Buffer.from(seller.publicKey),
-      network,
-    });
-    const buyerFunding = bitcoin.payments.p2wpkh({
-      pubkey: Buffer.from(buyer.publicKey),
       network,
     });
     const sellerPayout = bitcoin.payments.p2wpkh({
       pubkey: Buffer.from(seller.publicKey),
       network,
     });
-    const buyerReceive = bitcoin.payments.p2wpkh({
-      pubkey: Buffer.from(buyer.publicKey),
-      network,
-    });
-    const buyerChange = bitcoin.payments.p2wpkh({
-      pubkey: Buffer.from(buyer.publicKey),
-      network,
-    });
-    const marketplaceFee = bitcoin.payments.p2wpkh({
-      pubkey: Buffer.from(marketplace.publicKey),
-      network,
-    });
-
-    if (
-      !sellerFunding.output ||
-      !buyerFunding.output ||
-      !sellerPayout.address ||
-      !buyerReceive.address ||
-      !buyerChange.address ||
-      !marketplaceFee.address
-    ) {
+    if (!sellerFunding.output || !sellerPayout.address) {
       throw new Error("Failed to derive payment templates for test.");
     }
 
@@ -578,29 +553,6 @@ describe("createProtectedListingFlow", () => {
         value: 700,
       },
       marketFeeRateBps: 250,
-      marketFeeAddress: marketplaceFee.address,
-      prefundingReclaimAddress: sellerPayout.address,
-      saleAdditionalInputs: [
-        {
-          txid: "11".repeat(32),
-          vout: 1,
-          value: 1000,
-          witnessUtxo: {
-            script: buyerFunding.output,
-            value: 1000,
-          },
-        },
-      ],
-      saleAdditionalOutputs: [
-        {
-          address: buyerReceive.address,
-          value: 330,
-        },
-        {
-          address: buyerChange.address,
-          value: 250,
-        },
-      ],
       signers: {
         seller,
         marketplace,
@@ -608,14 +560,9 @@ describe("createProtectedListingFlow", () => {
     });
 
     expect(flow.marketFeeSats).toBe(17);
-    expect(flow.prefundingReclaimSats).toBe(37);
-
-    flow.salePsbt.signInput(1, buyer);
-    flow.salePsbt.finalizeInput(1);
-    const tx = flow.salePsbt.extractTransaction();
-
-    expect(tx.ins).toHaveLength(2);
-    expect(tx.outs).toHaveLength(5);
-    expect(tx.ins[0].witness.length).toBeGreaterThanOrEqual(4);
+    expect(flow.prefundingReclaimSats).toBe(31);
+    expect(flow.salePsbt.txInputs).toHaveLength(1);
+    expect(flow.salePsbt.txOutputs).toHaveLength(1);
+    expect(flow.salePsbt.data.inputs[0].finalScriptWitness).toBeDefined();
   });
 });

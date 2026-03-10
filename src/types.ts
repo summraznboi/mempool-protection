@@ -59,11 +59,7 @@ export interface CreateProtectedListingFlowParams {
   multisigTaprootInternalPubKey?: Buffer;
   committedOutput: TxOutput;
   marketFeeRateBps: number;
-  marketFeeAddress?: string;
   marketFeeBasisSats?: number;
-  prefundingReclaimAddress?: string;
-  saleAdditionalInputs?: readonly SpendableInput[];
-  saleAdditionalOutputs?: readonly TxOutput[];
   signers?: CreateProtectedListingFlowSigners;
 }
 
