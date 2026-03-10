@@ -1,0 +1,58 @@
+{
+  "name": "mempool-sniping-protection",
+  "version": "0.1.0",
+  "description": "TypeScript primitives for ordinal marketplace mempool sniping protection.",
+  "keywords": [
+    "bitcoin",
+    "ordinals",
+    "mempool",
+    "psbt",
+    "marketplace"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/your-org/mempool-sniping-protection.git"
+  },
+  "homepage": "https://github.com/your-org/mempool-sniping-protection#readme",
+  "bugs": {
+    "url": "https://github.com/your-org/mempool-sniping-protection/issues"
+  },
+  "author": "Your Team",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run check && npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "bitcoinjs-lib": "^6.1.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "ecpair": "^2.1.0",
+    "tiny-secp256k1": "^2.2.3",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  }
+}
