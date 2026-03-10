@@ -18,7 +18,7 @@
   "bugs": {
     "url": "https://github.com/summraznboi/mempool-protection/issues"
   },
-  "author": "Your Team",
+  "author": "summraznboi",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
