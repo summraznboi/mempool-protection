@@ -1,11 +1,11 @@
-# mempool-sniping-protection
+# mempool-protection
 
 TypeScript library for building mempool-sniping-protected ordinals listings with one function.
 
 ## Install
 
 ```bash
-npm install mempool-sniping-protection
+npm install mempool-protection
 ```
 
 ## API
@@ -24,7 +24,7 @@ It builds:
 ```ts
 import * as bitcoin from "bitcoinjs-lib";
 import * as ecc from "tiny-secp256k1";
-import { createProtectedListingFlow } from "mempool-sniping-protection";
+import { createProtectedListingFlow } from "mempool-protection";
 
 bitcoin.initEccLib(ecc);
 

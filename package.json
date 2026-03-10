@@ -1,5 +1,5 @@
 {
-  "name": "mempool-sniping-protection",
+  "name": "mempool-protection",
   "version": "0.1.0",
   "description": "TypeScript primitives for ordinal marketplace mempool sniping protection.",
   "keywords": [
@@ -12,11 +12,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/your-org/mempool-sniping-protection.git"
+    "url": "git+https://github.com/summraznboi/mempool-protection.git"
   },
-  "homepage": "https://github.com/your-org/mempool-sniping-protection#readme",
+  "homepage": "https://github.com/summraznboi/mempool-protection#readme",
   "bugs": {
-    "url": "https://github.com/your-org/mempool-sniping-protection/issues"
+    "url": "https://github.com/summraznboi/mempool-protection/issues"
   },
   "author": "Your Team",
   "type": "module",
