@@ -12,6 +12,8 @@ export interface SpendableInput {
   nonWitnessUtxo?: Buffer;
   redeemScript?: Buffer;
   witnessScript?: Buffer;
+  tapInternalKey?: Buffer;
+  tapLeafScript?: readonly TaprootLeafScript[];
   sequence?: number;
 }
 
@@ -20,11 +22,19 @@ export interface TxOutput {
   value: number;
 }
 
+export interface TaprootLeafScript {
+  leafVersion: number;
+  script: Buffer;
+  controlBlock: Buffer;
+}
+
 export interface MultisigDescriptor {
   address: string;
   outputScript: Buffer;
   witnessScript: Buffer;
   pubkeys: [Buffer, Buffer];
+  internalPubkey: Buffer;
+  tapLeafScript: TaprootLeafScript;
 }
 
 export interface LockedUtxoReference {
@@ -46,6 +56,7 @@ export interface CreateProtectedListingFlowParams {
   minRelayFeeRateSatPerVb?: number;
   sellerPubKey: Buffer;
   marketplacePubKey: Buffer;
+  multisigTaprootInternalPubKey?: Buffer;
   committedOutput: TxOutput;
   marketFeeRateBps: number;
   marketFeeAddress?: string;

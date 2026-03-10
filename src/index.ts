@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { Psbt, Transaction, payments, script } from "bitcoinjs-lib";
 import {
   DEFAULT_LOCKING_TX_FEE_SATS,
@@ -15,10 +16,11 @@ import type {
   MultisigDescriptor,
   ProtectedListingFlow,
   SpendableInput,
+  TaprootLeafScript,
 } from "./types.js";
 
 const DEFAULT_MIN_RELAY_FEE_RATE_SAT_PER_VB = 0.1;
-const LOCKING_TX_OUTPUT_VBYTES = 43; // p2wsh
+const LOCKING_TX_OUTPUT_VBYTES = 43; // p2tr
 const LOCKING_TX_OVERHEAD_VBYTES = 10.5; // version/locktime/marker/flag/counts
 
 type SupportedLockingInputType = "p2sh-p2wpkh" | "p2wpkh" | "p2tr";
@@ -45,6 +47,69 @@ function assertCompressedPubKey(pubkey: Buffer, label: string): void {
       `${label} must be a 33-byte compressed public key; got ${pubkey.length} bytes.`,
     );
   }
+}
+
+function toXOnlyPubKey(pubkey: Buffer, label: string): Buffer {
+  if (pubkey.length === 32) {
+    return Buffer.from(pubkey);
+  }
+  if (pubkey.length === 33 && (pubkey[0] === 0x02 || pubkey[0] === 0x03)) {
+    return Buffer.from(pubkey.subarray(1, 33));
+  }
+
+  throw new MempoolProtectionError(
+    "INVALID_PUBKEY",
+    `${label} must be a 32-byte x-only key or 33-byte compressed public key; got ${pubkey.length} bytes.`,
+  );
+}
+
+function encodeVarInt(value: number): Buffer {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Invalid varint value: ${value}`);
+  }
+  if (value < 0xfd) {
+    return Buffer.from([value]);
+  }
+  if (value <= 0xffff) {
+    const encoded = Buffer.alloc(3);
+    encoded[0] = 0xfd;
+    encoded.writeUInt16LE(value, 1);
+    return encoded;
+  }
+  if (value <= 0xffffffff) {
+    const encoded = Buffer.alloc(5);
+    encoded[0] = 0xfe;
+    encoded.writeUInt32LE(value, 1);
+    return encoded;
+  }
+  const encoded = Buffer.alloc(9);
+  encoded[0] = 0xff;
+  encoded.writeBigUInt64LE(BigInt(value), 1);
+  return encoded;
+}
+
+function taggedHash(tag: string, data: Buffer): Buffer {
+  const tagHash = createHash("sha256").update(tag).digest();
+  return createHash("sha256")
+    .update(tagHash)
+    .update(tagHash)
+    .update(data)
+    .digest();
+}
+
+function tapLeafHash(scriptBytes: Buffer, leafVersion: number): Buffer {
+  if (!Number.isInteger(leafVersion) || leafVersion < 0 || leafVersion > 0xff) {
+    throw new Error(`Invalid tapleaf version: ${leafVersion}`);
+  }
+
+  return taggedHash(
+    "TapLeaf",
+    Buffer.concat([
+      Buffer.from([leafVersion]),
+      encodeVarInt(scriptBytes.length),
+      scriptBytes,
+    ]),
+  );
 }
 
 function isP2wpkhScript(outputScript: Buffer): boolean {
@@ -132,6 +197,15 @@ function addSpendableInput(psbt: Psbt, input: SpendableInput, sequence?: number)
   if (input.witnessScript) {
     psbtInput.witnessScript = input.witnessScript;
   }
+  if (input.tapInternalKey) {
+    psbtInput.tapInternalKey = toXOnlyPubKey(
+      input.tapInternalKey,
+      "input.tapInternalKey",
+    );
+  }
+  if (input.tapLeafScript) {
+    psbtInput.tapLeafScript = [...input.tapLeafScript];
+  }
 
   psbt.addInput(psbtInput);
 }
@@ -140,31 +214,53 @@ function createMarketplaceMultisig(
   network: CreateProtectedListingFlowParams["network"],
   sellerPubKey: Buffer,
   marketplacePubKey: Buffer,
+  internalPubkey: Buffer,
 ): MultisigDescriptor {
   assertCompressedPubKey(sellerPubKey, "sellerPubKey");
   assertCompressedPubKey(marketplacePubKey, "marketplacePubKey");
 
   const pubkeys = [sellerPubKey, marketplacePubKey].sort(Buffer.compare);
+  const xOnlyPubkeys = [
+    toXOnlyPubKey(pubkeys[0], "sellerPubKey"),
+    toXOnlyPubKey(pubkeys[1], "marketplacePubKey"),
+  ] as [Buffer, Buffer];
+  const witnessScript = script.compile([
+    xOnlyPubkeys[0],
+    script.OPS.OP_CHECKSIG,
+    xOnlyPubkeys[1],
+    script.OPS.OP_CHECKSIGADD,
+    script.OPS.OP_2,
+    script.OPS.OP_NUMEQUAL,
+  ]);
 
-  const p2ms = payments.p2ms({
-    m: 2,
-    pubkeys: pubkeys as [Buffer, Buffer],
+  const p2tr = payments.p2tr({
+    internalPubkey,
+    scriptTree: { output: witnessScript },
+    redeem: { output: witnessScript },
     network,
   });
-  const p2wsh = payments.p2wsh({
-    redeem: p2ms,
-    network,
-  });
 
-  if (!p2wsh.address || !p2wsh.output || !p2ms.output) {
-    throw new Error("Unable to derive 2-of-2 multisig payment details.");
+  const controlBlock = p2tr.witness?.[1];
+  if (!p2tr.address || !p2tr.output || !controlBlock) {
+    throw new Error("Unable to derive 2-of-2 taproot multisig payment details.");
+  }
+  if (typeof p2tr.redeemVersion !== "number") {
+    throw new Error("Unable to derive taproot redeem version.");
   }
 
+  const tapLeafScript: TaprootLeafScript = {
+    leafVersion: p2tr.redeemVersion,
+    script: witnessScript,
+    controlBlock,
+  };
+
   return {
-    address: p2wsh.address,
-    outputScript: p2wsh.output,
-    witnessScript: p2ms.output,
+    address: p2tr.address,
+    outputScript: p2tr.output,
+    witnessScript,
     pubkeys: [pubkeys[0], pubkeys[1]],
+    internalPubkey,
+    tapLeafScript,
   };
 }
 
@@ -189,36 +285,65 @@ function deriveLockedUtxoFromUnsignedPsbt(psbt: Psbt): {
   };
 }
 
-function buildPartialSignature(
+function resolveTaprootInternalKeyFromInput(
+  input: SpendableInput,
+  label: string,
+): Buffer | undefined {
+  if (!isP2trScript(input.witnessUtxo.script)) {
+    return undefined;
+  }
+  if (!input.tapInternalKey) {
+    return undefined;
+  }
+  return toXOnlyPubKey(input.tapInternalKey, `${label}.tapInternalKey`);
+}
+
+function buildTaprootScriptSignature(
   psbt: Psbt,
   inputIndex: number,
+  tapLeaf: TaprootLeafScript,
   sighashType: number,
   signer: CreateProtectedListingFlowSigners["seller"],
-): { pubkey: Buffer; signature: Buffer } {
-  const input = psbt.data.inputs[inputIndex];
-  const witnessUtxo = input.witnessUtxo;
-  const witnessScript = input.witnessScript;
-
-  if (!witnessUtxo || !witnessScript) {
+  signerLabel: "seller" | "marketplace",
+): { pubkey: Buffer; signature: Buffer; leafHash: Buffer } {
+  if (typeof signer.signSchnorr !== "function") {
     throw new Error(
-      `Input ${inputIndex} must include witnessUtxo and witnessScript for multisig signing.`,
+      `${signerLabel} signer must implement signSchnorr for taproot script-path signing.`,
     );
   }
 
+  const prevOutScripts: Buffer[] = [];
+  const prevOutValues: number[] = [];
+  for (let i = 0; i < psbt.data.inputs.length; i += 1) {
+    const witnessUtxo = psbt.data.inputs[i].witnessUtxo;
+    if (!witnessUtxo) {
+      throw new Error(`Input ${i} must include witnessUtxo for taproot signing.`);
+    }
+    prevOutScripts.push(witnessUtxo.script);
+    prevOutValues.push(witnessUtxo.value);
+  }
+
+  const leafHash = tapLeafHash(tapLeaf.script, tapLeaf.leafVersion);
   const unsignedTx = Transaction.fromBuffer(
     psbt.data.globalMap.unsignedTx.toBuffer(),
   );
-  const sigHash = unsignedTx.hashForWitnessV0(
+  const sigHash = unsignedTx.hashForWitnessV1(
     inputIndex,
-    witnessScript,
-    witnessUtxo.value,
+    prevOutScripts,
+    prevOutValues,
     sighashType,
+    leafHash,
   );
-  const rawSig = signer.sign(sigHash);
+  const rawSig = signer.signSchnorr(sigHash);
+  const serializedSig =
+    sighashType === Transaction.SIGHASH_DEFAULT
+      ? rawSig
+      : Buffer.concat([rawSig, Buffer.from([sighashType])]);
 
   return {
-    pubkey: signer.publicKey,
-    signature: script.signature.encode(rawSig, sighashType),
+    pubkey: toXOnlyPubKey(signer.publicKey, `${signerLabel}.publicKey`),
+    signature: serializedSig,
+    leafHash,
   };
 }
 
@@ -232,6 +357,7 @@ export function createProtectedListingFlow(
     minRelayFeeRateSatPerVb = DEFAULT_MIN_RELAY_FEE_RATE_SAT_PER_VB,
     sellerPubKey,
     marketplacePubKey,
+    multisigTaprootInternalPubKey,
     committedOutput,
     marketFeeRateBps,
     marketFeeAddress,
@@ -306,10 +432,24 @@ export function createProtectedListingFlow(
     assertNonNegativeInteger(output.value, "saleAdditionalOutputs[].value");
   }
 
+  const defaultTaprootInternalPubKey =
+    resolveTaprootInternalKeyFromInput(inscriptionInput, "inscriptionInput") ??
+    (gasFundingInput
+      ? resolveTaprootInternalKeyFromInput(gasFundingInput, "gasFundingInput")
+      : undefined) ??
+    toXOnlyPubKey(sellerPubKey, "sellerPubKey");
+  const taprootInternalPubKey = multisigTaprootInternalPubKey
+    ? toXOnlyPubKey(
+        multisigTaprootInternalPubKey,
+        "multisigTaprootInternalPubKey",
+      )
+    : defaultTaprootInternalPubKey;
+
   const multisig = createMarketplaceMultisig(
     network,
     sellerPubKey,
     marketplacePubKey,
+    taprootInternalPubKey,
   );
   const lockedValueSats =
     inscriptionInput.value +
@@ -345,7 +485,8 @@ export function createProtectedListingFlow(
         script: multisig.outputScript,
         value: plannedLockedUtxo.value,
       },
-      witnessScript: multisig.witnessScript,
+      tapInternalKey: multisig.internalPubkey,
+      tapLeafScript: [multisig.tapLeafScript],
     },
     RBF_SEQUENCE,
   );
@@ -376,30 +517,37 @@ export function createProtectedListingFlow(
   }
 
   if (signers) {
-    const sellerPartialSig = buildPartialSignature(
+    const sellerTapScriptSig = buildTaprootScriptSignature(
       salePsbt,
       0,
+      multisig.tapLeafScript,
       SELLER_LISTING_SIGHASH_TYPE,
       signers.seller,
+      "seller",
     );
-    const marketplacePartialSig = buildPartialSignature(
+    const marketplaceTapScriptSig = buildTaprootScriptSignature(
       salePsbt,
       0,
+      multisig.tapLeafScript,
       MARKETPLACE_LOCK_SIGHASH_TYPE,
       signers.marketplace,
+      "marketplace",
     );
 
-    const existingPartialSig = salePsbt.data.inputs[0].partialSig ?? [];
+    const existingTapScriptSig = salePsbt.data.inputs[0].tapScriptSig ?? [];
     salePsbt.updateInput(0, {
-      partialSig: [
-        ...existingPartialSig,
-        sellerPartialSig,
-        marketplacePartialSig,
+      tapScriptSig: [
+        ...existingTapScriptSig,
+        sellerTapScriptSig,
+        marketplaceTapScriptSig,
       ],
     });
 
     if (signers.finalizeSellerInput !== false) {
-      salePsbt.finalizeInput(0);
+      salePsbt.finalizeTaprootInput(
+        0,
+        tapLeafHash(multisig.tapLeafScript.script, multisig.tapLeafScript.leafVersion),
+      );
     }
   }
 
@@ -427,5 +575,6 @@ export type {
   MultisigDescriptor,
   ProtectedListingFlow,
   SpendableInput,
+  TaprootLeafScript,
   TxOutput,
 } from "./types.js";

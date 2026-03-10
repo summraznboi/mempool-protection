@@ -71,8 +71,9 @@ function buildFundingInput(params: {
   txid: string;
   vout: number;
   value: number;
+  tapInternalKey?: Buffer;
 }) {
-  const { type, network, pubkey, txid, vout, value } = params;
+  const { type, network, pubkey, txid, vout, value, tapInternalKey } = params;
 
   if (type === "p2wpkh") {
     const payment = bitcoin.payments.p2wpkh({ pubkey, network });
@@ -106,6 +107,7 @@ function buildFundingInput(params: {
         script: payment.output,
         value,
       },
+      tapInternalKey,
     };
   }
 
@@ -127,6 +129,140 @@ function buildFundingInput(params: {
 }
 
 describe("createProtectedListingFlow", () => {
+  it("uses configured multisigTaprootInternalPubKey for the lock output key spend", () => {
+    const network = bitcoin.networks.testnet;
+    const seller = ECPair.fromPrivateKey(Buffer.alloc(32, 1));
+    const marketplace = ECPair.fromPrivateKey(Buffer.alloc(32, 2));
+    const customInternalKeyOwner = ECPair.fromPrivateKey(Buffer.alloc(32, 11));
+    const sellerPubKey = Buffer.from(seller.publicKey);
+    const customInternalPubKey = Buffer.from(customInternalKeyOwner.publicKey);
+
+    const sellerFunding = bitcoin.payments.p2wpkh({
+      pubkey: sellerPubKey,
+      network,
+    });
+    const sellerPayout = bitcoin.payments.p2wpkh({
+      pubkey: sellerPubKey,
+      network,
+    });
+    if (!sellerFunding.output || !sellerPayout.address) {
+      throw new Error("Failed to derive payment templates for test.");
+    }
+
+    const flow = createProtectedListingFlow({
+      network,
+      inscriptionInput: {
+        txid: "aa".repeat(32),
+        vout: 0,
+        value: MIN_SELF_FUNDED_LOCKING_INPUT_SATS,
+        witnessUtxo: {
+          script: sellerFunding.output,
+          value: MIN_SELF_FUNDED_LOCKING_INPUT_SATS,
+        },
+      },
+      sellerPubKey,
+      marketplacePubKey: Buffer.from(marketplace.publicKey),
+      multisigTaprootInternalPubKey: customInternalPubKey,
+      committedOutput: {
+        address: sellerPayout.address,
+        value: 330,
+      },
+      marketFeeRateBps: 0,
+    });
+
+    expect(flow.multisig.internalPubkey).toEqual(customInternalPubKey.subarray(1, 33));
+    expect(flow.salePsbt.data.inputs[0].tapInternalKey).toEqual(
+      customInternalPubKey.subarray(1, 33),
+    );
+    expect(flow.multisig.internalPubkey).not.toEqual(sellerPubKey.subarray(1, 33));
+  });
+
+  it("defaults multisig key spend pubkey to inscriptionInput.tapInternalKey when inscription input is taproot", () => {
+    const network = bitcoin.networks.testnet;
+    const seller = ECPair.fromPrivateKey(Buffer.alloc(32, 1));
+    const marketplace = ECPair.fromPrivateKey(Buffer.alloc(32, 2));
+    const taprootFundingOwner = ECPair.fromPrivateKey(Buffer.alloc(32, 12));
+    const sellerPubKey = Buffer.from(seller.publicKey);
+    const taprootInternalKey = Buffer.from(taprootFundingOwner.publicKey).subarray(1, 33);
+
+    const sellerPayout = bitcoin.payments.p2wpkh({
+      pubkey: sellerPubKey,
+      network,
+    });
+    if (!sellerPayout.address) {
+      throw new Error("Failed to derive seller payout address.");
+    }
+
+    const flow = createProtectedListingFlow({
+      network,
+      inscriptionInput: buildFundingInput({
+        type: "p2tr",
+        network,
+        pubkey: Buffer.from(taprootFundingOwner.publicKey),
+        txid: "bb".repeat(32),
+        vout: 0,
+        value: MIN_SELF_FUNDED_LOCKING_INPUT_SATS,
+        tapInternalKey: taprootInternalKey,
+      }),
+      sellerPubKey,
+      marketplacePubKey: Buffer.from(marketplace.publicKey),
+      committedOutput: {
+        address: sellerPayout.address,
+        value: 330,
+      },
+      marketFeeRateBps: 0,
+    });
+
+    expect(flow.multisig.internalPubkey).toEqual(taprootInternalKey);
+  });
+
+  it("defaults multisig key spend pubkey to gasFundingInput.tapInternalKey when gas input is taproot", () => {
+    const network = bitcoin.networks.testnet;
+    const seller = ECPair.fromPrivateKey(Buffer.alloc(32, 1));
+    const marketplace = ECPair.fromPrivateKey(Buffer.alloc(32, 2));
+    const taprootGasOwner = ECPair.fromPrivateKey(Buffer.alloc(32, 13));
+    const sellerPubKey = Buffer.from(seller.publicKey);
+    const taprootInternalKey = Buffer.from(taprootGasOwner.publicKey).subarray(1, 33);
+
+    const sellerPayout = bitcoin.payments.p2wpkh({
+      pubkey: sellerPubKey,
+      network,
+    });
+    if (!sellerPayout.address) {
+      throw new Error("Failed to derive seller payout address.");
+    }
+
+    const flow = createProtectedListingFlow({
+      network,
+      inscriptionInput: buildFundingInput({
+        type: "p2wpkh",
+        network,
+        pubkey: sellerPubKey,
+        txid: "cc".repeat(32),
+        vout: 0,
+        value: 342,
+      }),
+      gasFundingInput: buildFundingInput({
+        type: "p2tr",
+        network,
+        pubkey: Buffer.from(taprootGasOwner.publicKey),
+        txid: "dd".repeat(32),
+        vout: 1,
+        value: 50,
+        tapInternalKey: taprootInternalKey,
+      }),
+      sellerPubKey,
+      marketplacePubKey: Buffer.from(marketplace.publicKey),
+      committedOutput: {
+        address: sellerPayout.address,
+        value: 330,
+      },
+      marketFeeRateBps: 0,
+    });
+
+    expect(flow.multisig.internalPubkey).toEqual(taprootInternalKey);
+  });
+
   it("builds lock + sale psbts with only required params for self-funded inputs", () => {
     const network = bitcoin.networks.testnet;
     const seller = ECPair.fromPrivateKey(Buffer.alloc(32, 1));
